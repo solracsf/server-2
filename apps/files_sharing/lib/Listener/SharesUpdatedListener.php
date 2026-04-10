@@ -57,7 +57,7 @@ class SharesUpdatedListener implements IEventListener {
 		IAppConfig $appConfig,
 		private readonly UserHomeSetupListener $homeSetupListener,
 	) {
-		$this->cutOffMarkTime = $appConfig->getValueFloat(Application::APP_ID, ConfigLexicon::UPDATE_CUTOFF_TIME, 3.0);
+		$this->cutOffMarkTime = $appConfig->getValueFloat(Application::APP_ID, ConfigLexicon::UPDATE_CUTOFF_TIME, 1.0);
 	}
 
 	public function handle(Event $event): void {
