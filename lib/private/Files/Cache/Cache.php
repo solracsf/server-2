@@ -931,8 +931,7 @@ class Cache implements ICache {
 	/**
 	 * search for files by mimetype
 	 *
-	 * @param string $mimetype either a full mimetype to search ('text/plain') or only the first part of a mimetype ('image')
-	 *                         where it will search for all mimetypes in the group ('image/*')
+	 * @param string $mimetype either a full mimetype to search ('text/plain') or only the first part of a mimetype ('image')\n\t *                         where it will search for all mimetypes in the group ('image/*')
 	 * @return ICacheEntry[] an array of cache entries where the mimetype matches the search
 	 */
 	public function searchByMime($mimetype) {
@@ -1061,6 +1060,10 @@ class Cache implements ICache {
 
 				$sum = 0 + $sum;
 				$min = 0 + $min;
+				// MIN(size) acts as a global sentinel for "folder size unknown" (-1).
+				// If any child has size = -1, the whole folder is unknown regardless of SUM.
+				// The SQL SUM() value is intentionally ignored when MIN(size) = -1,
+				// preserving the historical "unknown size" sentinel semantics.
 				if ($min === -1) {
 					$totalSize = $min;
 				} else {
