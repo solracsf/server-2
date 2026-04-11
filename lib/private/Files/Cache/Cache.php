@@ -1029,7 +1029,17 @@ class Cache implements ICache {
 			$id = $entry['fileid'];
 
 			$query = $this->getQueryBuilder();
-			$query->select('size', 'unencrypted_size')
+			$query->selectAlias($query->func()->sum('size'), 'size_sum')
+				->selectAlias($query->func()->min('size'), 'size_min')
+				->selectAlias(
+					$query->createFunction('SUM(CASE WHEN unencrypted_size > 0 THEN unencrypted_size ELSE size END)'),
+					'unencrypted_sum'
+				)
+				->selectAlias(
+					$query->createFunction('MIN(CASE WHEN unencrypted_size > 0 THEN unencrypted_size ELSE size END)'),
+					'unencrypted_min'
+				)
+				->selectAlias($query->func()->max('unencrypted_size'), 'unencrypted_max')
 				->from('filecache')
 				->whereStorageId($this->getNumericStorageId())
 				->whereParent($id);
@@ -1038,26 +1048,16 @@ class Cache implements ICache {
 			}
 
 			$result = $query->executeQuery();
-			$rows = $result->fetchAll();
+			$agg = $result->fetch();
 			$result->closeCursor();
 
-			if ($rows) {
-				$sizes = array_map(function (array $row) {
-					return Util::numericToNumber($row['size']);
-				}, $rows);
-				$unencryptedOnlySizes = array_map(function (array $row) {
-					return Util::numericToNumber($row['unencrypted_size']);
-				}, $rows);
-				$unencryptedSizes = array_map(function (array $row) {
-					return Util::numericToNumber(($row['unencrypted_size'] > 0) ? $row['unencrypted_size'] : $row['size']);
-				}, $rows);
-
-				$sum = array_sum($sizes);
-				$min = min($sizes);
-
-				$unencryptedSum = array_sum($unencryptedSizes);
-				$unencryptedMin = min($unencryptedSizes);
-				$unencryptedMax = max($unencryptedOnlySizes);
+			// SUM() returns NULL on empty set - same semantic as previous `if ($rows)` guard
+			if ($agg && $agg['size_sum'] !== null) {
+				$sum = Util::numericToNumber($agg['size_sum']);
+				$min = Util::numericToNumber($agg['size_min']);
+				$unencryptedSum = Util::numericToNumber($agg['unencrypted_sum']);
+				$unencryptedMin = Util::numericToNumber($agg['unencrypted_min']);
+				$unencryptedMax = Util::numericToNumber($agg['unencrypted_max'] ?? 0);
 
 				$sum = 0 + $sum;
 				$min = 0 + $min;
