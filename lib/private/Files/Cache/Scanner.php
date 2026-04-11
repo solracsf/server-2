@@ -423,7 +423,7 @@ class Scanner extends BasicEmitter implements IScanner {
 					$updatedData['size'] = $size;
 				}
 				if ($etagChanged) {
-					$updatedData['etag'] = uniqid();
+					$updatedData['etag'] = bin2hex(random_bytes(8));
 				}
 				if ($updatedData) {
 					$this->cache->update($folderId, $updatedData);

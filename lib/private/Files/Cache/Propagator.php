@@ -75,7 +75,7 @@ class Propagator implements IPropagator {
 
 		$parentHashes = array_map('md5', $parents);
 		sort($parentHashes); // Ensure rows are always locked in the same order
-		$etag = uniqid(); // since we give all folders the same etag we don't ask the storage for the etag
+		$etag = bin2hex(random_bytes(8)); // clock-independent, 64-bit entropy, RFC 7232 opaque tag
 
 		$builder = $this->connection->getQueryBuilder();
 		$hashParams = array_map(static fn (string $hash): ILiteral => $builder->expr()->literal($hash), $parentHashes);
@@ -218,29 +218,32 @@ class Propagator implements IPropagator {
 					$query = $this->connection->getQueryBuilder();
 					$query->update('filecache')
 						->set('mtime', $query->func()->greatest('mtime', $query->createParameter('time')))
-						->set('etag', $query->expr()->literal(uniqid()))
+						->set('etag', $query->createNamedParameter('', IQueryBuilder::PARAM_STR))
 						->where($query->expr()->eq('storage', $query->createNamedParameter($storageId, IQueryBuilder::PARAM_INT)))
 						->andWhere($query->expr()->eq('fileid', $query->createParameter('fileid')));
 
 					$queryWithSize = $this->connection->getQueryBuilder();
 					$queryWithSize->update('filecache')
 						->set('mtime', $queryWithSize->func()->greatest('mtime', $queryWithSize->createParameter('time')))
-						->set('etag', $queryWithSize->expr()->literal(uniqid()))
+						->set('etag', $queryWithSize->createNamedParameter('', IQueryBuilder::PARAM_STR))
 						->set('size', $queryWithSize->func()->add('size', $queryWithSize->createParameter('size')))
 						->where($queryWithSize->expr()->eq('storage', $queryWithSize->createNamedParameter($storageId, IQueryBuilder::PARAM_INT)))
 						->andWhere($queryWithSize->expr()->eq('fileid', $queryWithSize->createParameter('fileid')));
 
 					while ($row = $result->fetchAssociative()) {
 						$item = $this->batch[$row['path']];
+						$newEtag = bin2hex(random_bytes(8));
 						if ($item['size'] && $row['size'] > -1) {
 							$queryWithSize->setParameter('fileid', $row['fileid'], IQueryBuilder::PARAM_INT)
 								->setParameter('size', $item['size'], IQueryBuilder::PARAM_INT)
-								->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT)
-								->executeStatement();
+								->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT);
+							$queryWithSize->set('etag', $queryWithSize->createNamedParameter($newEtag, IQueryBuilder::PARAM_STR));
+							$queryWithSize->executeStatement();
 						} else {
 							$query->setParameter('fileid', $row['fileid'], IQueryBuilder::PARAM_INT)
-								->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT)
-								->executeStatement();
+								->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT);
+							$query->set('etag', $query->createNamedParameter($newEtag, IQueryBuilder::PARAM_STR));
+							$query->executeStatement();
 						}
 					}
 				}
@@ -249,28 +252,31 @@ class Propagator implements IPropagator {
 				$query = $this->connection->getQueryBuilder();
 				$query->update('filecache')
 					->set('mtime', $query->func()->greatest('mtime', $query->createParameter('time')))
-					->set('etag', $query->expr()->literal(uniqid()))
+					->set('etag', $query->createNamedParameter('', IQueryBuilder::PARAM_STR))
 					->where($query->expr()->eq('storage', $query->createNamedParameter($storageId, IQueryBuilder::PARAM_INT)))
 					->andWhere($query->expr()->eq('path_hash', $query->createParameter('hash')));
 
 				$queryWithSize = $this->connection->getQueryBuilder();
 				$queryWithSize->update('filecache')
 					->set('mtime', $queryWithSize->func()->greatest('mtime', $queryWithSize->createParameter('time')))
-					->set('etag', $queryWithSize->expr()->literal(uniqid()))
+					->set('etag', $queryWithSize->createNamedParameter('', IQueryBuilder::PARAM_STR))
 					->set('size', $queryWithSize->func()->add('size', $queryWithSize->createParameter('size')))
 					->where($queryWithSize->expr()->eq('storage', $queryWithSize->createNamedParameter($storageId, IQueryBuilder::PARAM_INT)))
 					->andWhere($queryWithSize->expr()->eq('path_hash', $queryWithSize->createParameter('hash')));
 
 				foreach ($this->batch as $item) {
+					$newEtag = bin2hex(random_bytes(8));
 					if ($item['size']) {
 						$queryWithSize->setParameter('hash', $item['hash'], IQueryBuilder::PARAM_STR)
 							->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT)
-							->setParameter('size', $item['size'], IQueryBuilder::PARAM_INT)
-							->executeStatement();
+							->setParameter('size', $item['size'], IQueryBuilder::PARAM_INT);
+						$queryWithSize->set('etag', $queryWithSize->createNamedParameter($newEtag, IQueryBuilder::PARAM_STR));
+						$queryWithSize->executeStatement();
 					} else {
 						$query->setParameter('hash', $item['hash'], IQueryBuilder::PARAM_STR)
-							->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT)
-							->executeStatement();
+							->setParameter('time', $item['time'], IQueryBuilder::PARAM_INT);
+						$query->set('etag', $query->createNamedParameter($newEtag, IQueryBuilder::PARAM_STR));
+						$query->executeStatement();
 					}
 				}
 			}
