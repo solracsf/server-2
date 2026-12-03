@@ -1177,11 +1177,29 @@ class FileTest extends TestCase {
 		return implode('', $chunks);
 	}
 
-	private function mountAssemblyStorages(Temporary $targetStorage): View {
-		$this->registerMount($this->user, new Temporary([]), '/' . $this->user . '/files/chunks');
+	private function mountAssemblyStorages(Temporary $targetStorage, ?Temporary $chunkStorage = null): View {
+		$this->registerMount($this->user, $chunkStorage ?? new Temporary([]), '/' . $this->user . '/files/chunks');
 		$this->registerMount($this->user, $targetStorage, '/' . $this->user . '/files/target');
 		$this->loginAsUser($this->user);
 		return Filesystem::getView();
+	}
+
+	/**
+	 * A temporary storage that reports itself as wrapped by $wrappedBy and can open its files as userspace streams
+	 */
+	private function createAssemblyStorage(?string $wrappedBy, bool $userspaceStreams): Temporary {
+		$storage = $this->getMockBuilder(Temporary::class)
+			->setConstructorArgs([[]])
+			->onlyMethods(['instanceOfStorage', 'fopen'])
+			->getMock();
+		$storage->method('instanceOfStorage')
+			->willReturnCallback(fn (string $class) => $class === $wrappedBy || is_a(Temporary::class, $class, true));
+		$storage->method('fopen')
+			->willReturnCallback(function (string $path, string $mode) use ($storage, $userspaceStreams) {
+				$stream = fopen($storage->getSourcePath($path), $mode);
+				return $userspaceStreams ? CallbackWrapper::wrap($stream) : $stream;
+			});
+		return $storage;
 	}
 
 	public function testPutAssemblyUsesNativeStreams(): void {
@@ -1193,28 +1211,27 @@ class FileTest extends TestCase {
 
 		$this->assertSame($this->getExpectedAssembly($chunks), $view->file_get_contents('target/file.txt'));
 		$this->assertEmpty($this->listPartFiles($view, 'target'));
+		foreach (array_keys($chunks) as $name) {
+			// throws if the shared lock taken while copying the chunk was not released
+			$view->lockFile('chunks/' . $name, ILockingProvider::LOCK_EXCLUSIVE);
+			$view->unlockFile('chunks/' . $name, ILockingProvider::LOCK_EXCLUSIVE);
+		}
 	}
 
 	public static function fallbackStorageProvider(): array {
 		return [
-			'encryption wrapper' => [Encryption::class, false],
-			'stream without native handle' => [null, true],
+			'encrypted target' => [Encryption::class, false, null],
+			'target stream without native handle' => [null, true, null],
+			'encrypted chunks' => [null, false, Encryption::class],
 		];
 	}
 
 	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'fallbackStorageProvider')]
-	public function testPutAssemblyFallsBackToAssemblyStream(?string $wrappedBy, bool $userspaceTarget): void {
-		$targetStorage = $this->getMockBuilder(Temporary::class)
-			->setConstructorArgs([[]])
-			->onlyMethods(['instanceOfStorage', 'fopen'])
-			->getMock();
-		$targetStorage->method('instanceOfStorage')
-			->willReturnCallback(fn (string $class) => $class === $wrappedBy || is_a(Temporary::class, $class, true));
-		$targetStorage->method('fopen')
-			->willReturnCallback(fn (string $path, string $mode) => $userspaceTarget
-				? CallbackWrapper::wrap(fopen('php://memory', 'w+'))
-				: fopen($targetStorage->getSourcePath($path), $mode));
-		$view = $this->mountAssemblyStorages($targetStorage);
+	public function testPutAssemblyFallsBackToAssemblyStream(?string $targetWrappedBy, bool $userspaceTarget, ?string $chunksWrappedBy): void {
+		$view = $this->mountAssemblyStorages(
+			$this->createAssemblyStorage($targetWrappedBy, $userspaceTarget),
+			$this->createAssemblyStorage($chunksWrappedBy, false),
+		);
 		$chunks = $this->getChunks();
 		$nodes = $this->createChunkNodes($view, $chunks, $this->atLeastOnce());
 
@@ -1232,6 +1249,23 @@ class FileTest extends TestCase {
 			$this->putAssembly($view, $nodes);
 			$this->fail('Expected ServiceUnavailable');
 		} catch (ServiceUnavailable) {
+		}
+
+		$this->assertFalse($view->file_exists('target/file.txt'));
+		$this->assertEmpty($this->listPartFiles($view, 'target'));
+	}
+
+	public function testPutAssemblyLockedChunkPublishesNothing(): void {
+		$view = $this->mountAssemblyStorages(new Temporary([]));
+		$nodes = $this->createChunkNodes($view, $this->getChunks(), $this->never());
+		$view->lockFile('chunks/9', ILockingProvider::LOCK_EXCLUSIVE);
+
+		try {
+			$this->putAssembly($view, $nodes);
+			$this->fail('Expected FileLocked');
+		} catch (FileLocked) {
+		} finally {
+			$view->unlockFile('chunks/9', ILockingProvider::LOCK_EXCLUSIVE);
 		}
 
 		$this->assertFalse($view->file_exists('target/file.txt'));
