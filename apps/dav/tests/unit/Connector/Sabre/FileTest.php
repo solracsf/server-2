@@ -1290,12 +1290,14 @@ class FileTest extends TestCase {
 	public function testPutAssemblyOverwriteUsesNativeStreams(): void {
 		$view = $this->mountAssemblyStorages(new Temporary([]));
 		// overwriting an existing file on local storage writes it in place, without a part file
-		$view->file_put_contents('target/file.txt', 'old content');
 		$chunks = $this->getChunks();
+		$expected = $this->getExpectedAssembly($chunks);
+		// longer than the new content, so a missing truncation leaves a tail
+		$view->file_put_contents('target/file.txt', str_repeat('x', strlen($expected) * 2));
 		$nodes = $this->createChunkNodes($view, $chunks, $this->never());
 
 		$this->putAssembly($view, $nodes);
 
-		$this->assertSame($this->getExpectedAssembly($chunks), $view->file_get_contents('target/file.txt'));
+		$this->assertSame($expected, $view->file_get_contents('target/file.txt'));
 	}
 }
