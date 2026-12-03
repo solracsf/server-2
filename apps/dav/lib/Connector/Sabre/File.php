@@ -415,7 +415,7 @@ class File extends Node implements IFile {
 	}
 
 	/**
-	 * Copy the chunks of an assembly stream into the part file through plain file streams,
+	 * Copy the chunks of an assembly stream into the target file through plain file streams,
 	 * which lets PHP use the kernel copy (copy_file_range) instead of a userspace stream.
 	 *
 	 * @param resource $data
