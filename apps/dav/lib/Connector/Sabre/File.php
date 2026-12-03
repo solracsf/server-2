@@ -10,6 +10,8 @@ namespace OCA\DAV\Connector\Sabre;
 
 use Icewind\Streams\CallbackWrapper;
 use OC\Files\Filesystem;
+use OC\Files\Storage\Local;
+use OC\Files\Storage\Wrapper\Encryption;
 use OC\Files\Stream\HashWrapper;
 use OC\Files\View;
 use OCA\DAV\AppInfo\Application;
@@ -17,6 +19,7 @@ use OCA\DAV\Connector\Sabre\Exception\EntityTooLarge;
 use OCA\DAV\Connector\Sabre\Exception\FileLocked;
 use OCA\DAV\Connector\Sabre\Exception\Forbidden as DAVForbiddenException;
 use OCA\DAV\Connector\Sabre\Exception\UnsupportedMediaType;
+use OCA\DAV\Upload\AssemblyStream;
 use OCP\Constants;
 use OCP\Encryption\Exceptions\GenericEncryptionException;
 use OCP\Files;
@@ -217,7 +220,10 @@ class File extends Node implements IFile {
 				}
 			}
 
-			if ($partStorage->instanceOfStorage(IWriteStreamStorage::class)) {
+			$count = $needsPartFile ? $this->writeAssemblyNatively($data, $partStorage, $internalPartPath) : null;
+			if ($count !== null) {
+				$result = true;
+			} elseif ($partStorage->instanceOfStorage(IWriteStreamStorage::class)) {
 				$isEOF = false;
 				$wrappedData = CallbackWrapper::wrap($data, null, null, null, null, function ($stream) use (&$isEOF): void {
 					$isEOF = feof($stream);
@@ -406,6 +412,78 @@ class File extends Node implements IFile {
 		if ($view) {
 			$this->emitPostHooks($exists);
 		}
+	}
+
+	/**
+	 * Copy the chunks of an assembly stream into the part file through plain file streams,
+	 * which lets PHP use the kernel copy (copy_file_range) instead of a userspace stream.
+	 *
+	 * @param resource $data
+	 * @return int|null the number of bytes written, or null if the storages do not allow it and nothing was copied
+	 * @throws Exception
+	 * @throws ServiceUnavailable
+	 */
+	private function writeAssemblyNatively($data, IStorage $partStorage, string $internalPartPath): ?int {
+		$chunks = AssemblyStream::getNodes($data);
+		if ($chunks === null || !$this->hasPlainFiles($partStorage)) {
+			return null;
+		}
+		foreach ($chunks as $chunk) {
+			if (!$chunk instanceof self || !$this->hasPlainFiles($chunk->getFileInfo()->getStorage())) {
+				return null;
+			}
+		}
+
+		$target = $partStorage->fopen($internalPartPath, 'w');
+		if ($target === false) {
+			return null;
+		}
+		if (stream_get_meta_data($target)['wrapper_type'] !== 'plainfile') {
+			fclose($target);
+			return null;
+		}
+
+		$count = 0;
+		try {
+			foreach ($chunks as $chunk) {
+				$count += $this->copyChunk($chunk, $target);
+			}
+		} finally {
+			fclose($target);
+		}
+		fclose($data);
+		return $count;
+	}
+
+	private function hasPlainFiles(IStorage $storage): bool {
+		return $storage->instanceOfStorage(Local::class) && !$storage->instanceOfStorage(Encryption::class);
+	}
+
+	/**
+	 * @param resource $target
+	 * @throws Exception
+	 * @throws ServiceUnavailable
+	 */
+	private function copyChunk(File $chunk, $target): int {
+		$chunk->acquireLock(ILockingProvider::LOCK_SHARED);
+		try {
+			$source = $chunk->getFileInfo()->getStorage()->fopen($chunk->getFileInfo()->getInternalPath(), 'r');
+			if ($source === false) {
+				throw new ServiceUnavailable($this->l10n->t('Could not open file: %1$s (%2$d), file doesn\'t seem to exist', [$chunk->getPath(), $chunk->getId()]));
+			}
+			try {
+				$copied = stream_copy_to_stream($source, $target);
+			} finally {
+				fclose($source);
+			}
+		} finally {
+			$chunk->releaseLock(ILockingProvider::LOCK_SHARED);
+		}
+
+		if ($copied === false || $copied < $chunk->getSize()) {
+			throw new Exception('Stream from assembly node shorter than expected, got ' . (int)$copied . ' bytes, expected ' . $chunk->getSize());
+		}
+		return $copied;
 	}
 
 	private function getPartFileBasePath($path) {

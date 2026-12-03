@@ -9,16 +9,19 @@ declare(strict_types=1);
 
 namespace OCA\DAV\Tests\unit\Connector\Sabre;
 
+use Icewind\Streams\CallbackWrapper;
 use OC\AppFramework\Http\Request;
 use OC\Files\Filesystem;
 use OC\Files\Storage\Local;
 use OC\Files\Storage\Temporary;
+use OC\Files\Storage\Wrapper\Encryption;
 use OC\Files\Storage\Wrapper\PermissionsMask;
 use OC\Files\View;
 use OCA\DAV\Connector\Sabre\Exception\FileLocked;
 use OCA\DAV\Connector\Sabre\Exception\Forbidden;
 use OCA\DAV\Connector\Sabre\Exception\InvalidPath;
 use OCA\DAV\Connector\Sabre\File;
+use OCA\DAV\Upload\AssemblyStream;
 use OCP\Constants;
 use OCP\Encryption\Exceptions\GenericEncryptionException;
 use OCP\Files\EntityTooLargeException;
@@ -39,6 +42,8 @@ use OCP\Lock\LockedException;
 use OCP\Server;
 use OCP\Util;
 use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\MockObject\Rule\InvocationOrder;
+use Sabre\DAV\Exception\ServiceUnavailable;
 use Test\HookHelper;
 use Test\TestCase;
 use Test\Traits\MountProviderTrait;
@@ -1113,5 +1118,150 @@ class FileTest extends TestCase {
 
 		// afterMethod unlocks
 		$view->unlockFile($path, ILockingProvider::LOCK_SHARED);
+	}
+
+	/**
+	 * @param array<string, string> $chunks chunk name => content
+	 * @return list<File&MockObject>
+	 */
+	private function createChunkNodes(View $view, array $chunks, InvocationOrder $getCalls, int $extraSize = 0): array {
+		$nodes = [];
+		foreach ($chunks as $name => $content) {
+			$path = 'chunks/' . $name;
+			$view->file_put_contents($path, $content);
+			$node = $this->getMockBuilder(File::class)
+				->setConstructorArgs([$view, $view->getFileInfo($path)])
+				->onlyMethods(['get', 'getSize'])
+				->getMock();
+			$node->expects($getCalls)->method('get')->willReturnCallback(fn () => $view->fopen($path, 'rb'));
+			$node->method('getSize')->willReturn(strlen($content) + $extraSize);
+			$nodes[] = $node;
+		}
+		return $nodes;
+	}
+
+	private function putAssembly(View $view, array $nodes): void {
+		$info = new \OC\Files\FileInfo(
+			'/' . $this->user . '/files/target/file.txt',
+			$this->getMockStorage(),
+			null,
+			['permissions' => Constants::PERMISSION_ALL, 'type' => FileInfo::TYPE_FILE, 'checksum' => ''],
+			null
+		);
+		$file = $this->getMockBuilder(File::class)
+			->setConstructorArgs([$view, $info])
+			->onlyMethods(['header'])
+			->getMock();
+
+		$view->lockFile('target/file.txt', ILockingProvider::LOCK_SHARED);
+		try {
+			$file->put(AssemblyStream::wrap($nodes));
+		} finally {
+			$view->unlockFile('target/file.txt', ILockingProvider::LOCK_SHARED);
+		}
+	}
+
+	/**
+	 * @return array<string, string> twelve chunks, so that natural and lexical order differ
+	 */
+	private function getChunks(): array {
+		$chunks = [];
+		foreach ([11, 2, 0, 10, 1, 9, 3, 8, 4, 7, 5, 6] as $i) {
+			$chunks[(string)$i] = str_repeat(chr(ord('a') + $i), 100 + $i);
+		}
+		return $chunks;
+	}
+
+	private function getExpectedAssembly(array $chunks): string {
+		ksort($chunks, SORT_NATURAL);
+		return implode('', $chunks);
+	}
+
+	private function mountAssemblyStorages(Temporary $targetStorage): View {
+		$this->registerMount($this->user, new Temporary([]), '/' . $this->user . '/files/chunks');
+		$this->registerMount($this->user, $targetStorage, '/' . $this->user . '/files/target');
+		$this->loginAsUser($this->user);
+		return Filesystem::getView();
+	}
+
+	public function testPutAssemblyUsesNativeStreams(): void {
+		$view = $this->mountAssemblyStorages(new Temporary([]));
+		$chunks = $this->getChunks();
+		$nodes = $this->createChunkNodes($view, $chunks, $this->never());
+
+		$this->putAssembly($view, $nodes);
+
+		$this->assertSame($this->getExpectedAssembly($chunks), $view->file_get_contents('target/file.txt'));
+		$this->assertEmpty($this->listPartFiles($view, 'target'));
+	}
+
+	public static function fallbackStorageProvider(): array {
+		return [
+			'encryption wrapper' => [Encryption::class, false],
+			'stream without native handle' => [null, true],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'fallbackStorageProvider')]
+	public function testPutAssemblyFallsBackToAssemblyStream(?string $wrappedBy, bool $userspaceTarget): void {
+		$targetStorage = $this->getMockBuilder(Temporary::class)
+			->setConstructorArgs([[]])
+			->onlyMethods(['instanceOfStorage', 'fopen'])
+			->getMock();
+		$targetStorage->method('instanceOfStorage')
+			->willReturnCallback(fn (string $class) => $class === $wrappedBy || is_a(Temporary::class, $class, true));
+		$targetStorage->method('fopen')
+			->willReturnCallback(fn (string $path, string $mode) => $userspaceTarget
+				? CallbackWrapper::wrap(fopen('php://memory', 'w+'))
+				: fopen($targetStorage->getSourcePath($path), $mode));
+		$view = $this->mountAssemblyStorages($targetStorage);
+		$chunks = $this->getChunks();
+		$nodes = $this->createChunkNodes($view, $chunks, $this->atLeastOnce());
+
+		$this->putAssembly($view, $nodes);
+
+		$this->assertSame($this->getExpectedAssembly($chunks), $view->file_get_contents('target/file.txt'));
+	}
+
+	public function testPutAssemblyMissingChunkPublishesNothing(): void {
+		$view = $this->mountAssemblyStorages(new Temporary([]));
+		$nodes = $this->createChunkNodes($view, $this->getChunks(), $this->never());
+		$view->unlink('chunks/9');
+
+		try {
+			$this->putAssembly($view, $nodes);
+			$this->fail('Expected ServiceUnavailable');
+		} catch (ServiceUnavailable) {
+		}
+
+		$this->assertFalse($view->file_exists('target/file.txt'));
+		$this->assertEmpty($this->listPartFiles($view, 'target'));
+	}
+
+	public function testPutAssemblyShortChunkPublishesNothing(): void {
+		$view = $this->mountAssemblyStorages(new Temporary([]));
+		$nodes = $this->createChunkNodes($view, $this->getChunks(), $this->never(), 1);
+
+		try {
+			$this->putAssembly($view, $nodes);
+			$this->fail('Expected a DAV exception');
+		} catch (\Sabre\DAV\Exception $e) {
+			$this->assertStringContainsString('shorter than expected', $e->getMessage());
+		}
+
+		$this->assertFalse($view->file_exists('target/file.txt'));
+		$this->assertEmpty($this->listPartFiles($view, 'target'));
+	}
+
+	public function testPutAssemblyWithoutPartFileUsesAssemblyStream(): void {
+		$view = $this->mountAssemblyStorages(new Temporary([]));
+		// overwriting an existing file on local storage writes it in place, without a part file
+		$view->file_put_contents('target/file.txt', 'old content');
+		$chunks = $this->getChunks();
+		$nodes = $this->createChunkNodes($view, $chunks, $this->atLeastOnce());
+
+		$this->putAssembly($view, $nodes);
+
+		$this->assertSame($this->getExpectedAssembly($chunks), $view->file_get_contents('target/file.txt'));
 	}
 }
