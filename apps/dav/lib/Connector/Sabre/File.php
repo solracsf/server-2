@@ -220,7 +220,7 @@ class File extends Node implements IFile {
 				}
 			}
 
-			$count = $needsPartFile ? $this->writeAssemblyNatively($data, $partStorage, $internalPartPath) : null;
+			$count = $this->writeAssemblyNatively($data, $partStorage, $internalPartPath);
 			if ($count !== null) {
 				$result = true;
 			} elseif ($partStorage->instanceOfStorage(IWriteStreamStorage::class)) {

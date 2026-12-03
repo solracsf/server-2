@@ -1253,12 +1253,12 @@ class FileTest extends TestCase {
 		$this->assertEmpty($this->listPartFiles($view, 'target'));
 	}
 
-	public function testPutAssemblyWithoutPartFileUsesAssemblyStream(): void {
+	public function testPutAssemblyOverwriteUsesNativeStreams(): void {
 		$view = $this->mountAssemblyStorages(new Temporary([]));
 		// overwriting an existing file on local storage writes it in place, without a part file
 		$view->file_put_contents('target/file.txt', 'old content');
 		$chunks = $this->getChunks();
-		$nodes = $this->createChunkNodes($view, $chunks, $this->atLeastOnce());
+		$nodes = $this->createChunkNodes($view, $chunks, $this->never());
 
 		$this->putAssembly($view, $nodes);
 
