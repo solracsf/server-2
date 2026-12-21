@@ -147,26 +147,38 @@ class AssemblyStream implements \Icewind\Streams\File {
 		$collectedData = '';
 		// read data until we either got all the data requested or there is no more stream left
 		while ($count > 0 && !is_null($this->currentStream)) {
-			$data = fread($this->currentStream, $count);
-			$read = strlen($data);
+			$currentNodeSize = $this->nodeSizes[$this->currentNode];
+			if ($this->currentNodeRead < $currentNodeSize) {
+				$data = fread($this->currentStream, min($count, $currentNodeSize - $this->currentNodeRead));
+				$read = strlen($data);
 
-			$count -= $read;
-			$collectedData .= $data;
-			$this->currentNodeRead += $read;
+				$count -= $read;
+				$collectedData .= $data;
+				$this->currentNodeRead += $read;
+			}
 
-			if (feof($this->currentStream)) {
-				fclose($this->currentStream);
-				$currentNodeSize = $this->nodeSizes[$this->currentNode];
-				if ($this->currentNodeRead < $currentNodeSize) {
+			if ($this->currentNodeRead < $currentNodeSize) {
+				if (feof($this->currentStream)) {
+					fclose($this->currentStream);
 					throw new \Exception('Stream from assembly node shorter than expected, got ' . $this->currentNodeRead . ' bytes, expected ' . $currentNodeSize);
 				}
-				$this->currentNode++;
-				$this->currentNodeRead = 0;
-				if ($this->currentNode < count($this->nodes)) {
-					$this->currentStream = $this->getStream($this->nodes[$this->currentNode]);
-				} else {
-					$this->currentStream = null;
-				}
+				continue;
+			}
+
+			// a node holding more than its snapshotted size has to fail before the
+			// last byte is handed out, or the reader sees a complete stream and
+			// a direct-write storage publishes it
+			$surplus = fread($this->currentStream, 1);
+			fclose($this->currentStream);
+			if ($surplus !== false && $surplus !== '') {
+				throw new \Exception('Stream from assembly node longer than expected, expected ' . $currentNodeSize . ' bytes');
+			}
+			$this->currentNode++;
+			$this->currentNodeRead = 0;
+			if ($this->currentNode < count($this->nodes)) {
+				$this->currentStream = $this->getStream($this->nodes[$this->currentNode]);
+			} else {
+				$this->currentStream = null;
 			}
 		}
 

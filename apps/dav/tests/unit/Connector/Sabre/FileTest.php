@@ -697,6 +697,85 @@ class FileTest extends TestCase {
 	}
 
 	/**
+	 * A chunk holding more bytes than its cached size must fail the assembly while
+	 * the storage is still reading it: a storage that writes straight to the final
+	 * path publishes whatever complete stream it gets.
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'writeStreamStorageProvider')]
+	public function testPutRejectsOversizedAssembly(bool $writeStreamStorage): void {
+		$completeWrite = null;
+		$target = fopen('php://temp', 'w+');
+		$storage = $this->createMock($writeStreamStorage ? IWriteStreamStorage::class : IStorage::class);
+		$storage->method('getId')->willReturn('object::user:' . $this->user);
+		$storage->method('needsPartFile')->willReturn(false);
+		$storage->method('instanceOfStorage')
+			->willReturnCallback(fn (string $class): bool => $writeStreamStorage && $class === IWriteStreamStorage::class);
+		if ($writeStreamStorage) {
+			$storage->method('writeStream')->willReturnCallback(function (string $path, $stream) use (&$completeWrite): int {
+				$completeWrite = stream_get_contents($stream);
+				return strlen($completeWrite);
+			});
+		} else {
+			$storage->method('fopen')->willReturn($target);
+		}
+		$storage->method('getUpdater')->willReturn($this->createMock(IUpdater::class));
+
+		$info = new \OC\Files\FileInfo('/test.txt', $this->getMockStorage(), null, [
+			'permissions' => Constants::PERMISSION_ALL,
+			'type' => FileInfo::TYPE_FILE,
+			'etag' => 'etag',
+		], null);
+
+		/** @var View&MockObject */
+		$view = $this->getMockBuilder(View::class)
+			->onlyMethods(['resolvePath', 'getRelativePath', 'file_exists', 'putFileInfo', 'getFileInfo'])
+			->getMock();
+		$view->method('resolvePath')->willReturn([$storage, 'files/test.txt']);
+		$view->method('getRelativePath')->willReturnArgument(0);
+		$view->method('file_exists')->willReturn(true);
+		$view->method('putFileInfo')->willReturn(true);
+		$view->method('getFileInfo')->willReturn($info);
+
+		$request = new Request([
+			'method' => 'MOVE',
+		], $this->requestId, $this->config, null);
+
+		$file = new File($view, $info, null, $request);
+
+		// two chunks of 5 bytes in the filecache, the first holding 10 on storage
+		$source = AssemblyStream::wrap([
+			$this->buildChunk('00001', '1234567890', 5),
+			$this->buildChunk('00002', 'abcde', 5),
+		]);
+
+		try {
+			$file->put($source);
+			$this->fail('Expected the oversized assembly to be rejected');
+		} catch (\Sabre\DAV\Exception $e) {
+			// expected
+		}
+
+		$this->assertNull($completeWrite, 'The storage must not get a complete stream');
+		rewind($target);
+		$this->assertLessThanOrEqual(10, strlen(stream_get_contents($target)), 'No byte beyond the cached chunk sizes is written');
+	}
+
+	public static function writeStreamStorageProvider(): array {
+		return [
+			'write stream storage' => [true],
+			'storage without write stream' => [false],
+		];
+	}
+
+	private function buildChunk(string $name, string $content, int $size): \Sabre\DAV\IFile&MockObject {
+		$chunk = $this->createMock(\Sabre\DAV\IFile::class);
+		$chunk->method('getName')->willReturn($name);
+		$chunk->method('get')->willReturn($content);
+		$chunk->method('getSize')->willReturn($size);
+		return $chunk;
+	}
+
+	/**
 	 * Test exception during final rename in simple upload mode
 	 */
 	public function testSimplePutFailsMoveFromStorage(): void {
