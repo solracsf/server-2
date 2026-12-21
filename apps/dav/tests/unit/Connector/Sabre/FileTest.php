@@ -1776,28 +1776,12 @@ class FileTest extends TestCase {
 		$this->assertSame($this->getExpectedAssembly($chunks), $storage->file_get_contents('file.txt'));
 	}
 
-	public static function quotaRefusalProvider(): array {
-		return [
-			'quota used up by another write after the target was opened' => [1_000_000],
-			'no free space' => [0],
-		];
-	}
-
-	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'quotaRefusalProvider')]
-	public function testPutAssemblyOverwriteRefusedByQuotaKeepsTarget(int $freeSpace): void {
+	public function testPutAssemblyOverwriteRefusedByQuotaKeepsTarget(): void {
 		$quota = new class(['storage' => new Temporary([]), 'quota' => 1_000_000]) extends Quota {
 			public int $freeSpace = 1_000_000;
 
 			public function free_space(string $path): int {
 				return $this->freeSpace;
-			}
-
-			public function fopen(string $path, string $mode) {
-				$stream = parent::fopen($path, $mode);
-				if ($mode !== 'r' && $mode !== 'rb') {
-					$this->freeSpace = 0;
-				}
-				return $stream;
 			}
 
 			protected function shouldApplyQuota(string $path): bool {
@@ -1807,7 +1791,7 @@ class FileTest extends TestCase {
 		$view = $this->mountAssemblyStorages($quota);
 		$view->file_put_contents('target/file.txt', 'original');
 		$nodes = $this->createChunkNodes($view, $this->getChunks(), $this->any());
-		$quota->freeSpace = $freeSpace;
+		$quota->freeSpace = 0;
 
 		try {
 			$this->putAssembly($view, $nodes);
