@@ -1039,7 +1039,13 @@ class Encryption extends Wrapper {
 
 	#[\Override]
 	public function writeStream(string $path, $stream, ?int $size = null): int {
-		// always fall back to fopen
+		// a plaintext write keeps the wrapped storage's own write, which an object
+		// store aborts when the source fails instead of publishing what was read so
+		// far; an encrypted target goes through fopen(), which keeps it encrypted
+		if (!$this->shouldEncrypt($path) && empty($this->getCache()->get($path)['encrypted'])) {
+			return parent::writeStream($path, $stream, $size);
+		}
+
 		$target = $this->fopen($path, 'w');
 		if ($target === false) {
 			throw new GenericFileException("Failed to open $path for writing");

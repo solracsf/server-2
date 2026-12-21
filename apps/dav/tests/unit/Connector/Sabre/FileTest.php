@@ -29,6 +29,7 @@ use OCP\Files\FileInfo;
 use OCP\Files\ForbiddenException;
 use OCP\Files\GenericFileException;
 use OCP\Files\InvalidContentException;
+use OCP\Files\IRootFolder;
 use OCP\Files\InvalidPathException;
 use OCP\Files\LockNotAcquiredException;
 use OCP\Files\NotPermittedException;
@@ -764,6 +765,90 @@ class FileTest extends TestCase {
 		return [
 			'write stream storage' => [true],
 			'storage without write stream' => [false],
+		];
+	}
+
+	/**
+	 * A chunk that does not hold its cached size must leave the existing file
+	 * alone, also on storages that write straight to the final path, like
+	 * object stores.
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'misSizedChunkProvider')]
+	public function testPutMisSizedAssemblyKeepsOriginal(string $firstChunk): void {
+		// an object store primary storage only takes files once the home folder is set up
+		Server::get(IRootFolder::class)->getUserFolder($this->user);
+		$view = new View('/' . $this->user . '/files');
+		$this->assertEquals(strlen('original content'), $view->file_put_contents('oversized.txt', 'original content'));
+		$storedHash = $this->getStoredHash($view, 'oversized.txt');
+
+		$request = new Request([
+			'method' => 'MOVE',
+		], $this->requestId, $this->config, null);
+		$file = new File($view, $view->getFileInfo('oversized.txt'), null, $request);
+
+		$source = AssemblyStream::wrap([
+			$this->buildChunk('00001', $firstChunk, 5),
+			$this->buildChunk('00002', 'abcde', 5),
+		]);
+
+		// beforeMethod locks
+		$view->lockFile('oversized.txt', ILockingProvider::LOCK_SHARED);
+		try {
+			$file->put($source);
+			$this->fail('Expected the oversized assembly to be rejected');
+		} catch (\Sabre\DAV\Exception $e) {
+			// expected
+		} finally {
+			// afterMethod unlocks
+			$view->unlockFile('oversized.txt', ILockingProvider::LOCK_SHARED);
+		}
+
+		[$storage, $internalPath] = $view->resolvePath('oversized.txt');
+		$this->assertEquals('original content', $storage->file_get_contents($internalPath));
+		$this->assertEquals($storedHash, $this->getStoredHash($view, 'oversized.txt'), 'The stored bytes are unchanged');
+	}
+
+	public function testPutAssemblyOverwritesOriginal(): void {
+		Server::get(IRootFolder::class)->getUserFolder($this->user);
+		$view = new View('/' . $this->user . '/files');
+		$view->file_put_contents('assembled.txt', 'original content');
+
+		$request = new Request([
+			'method' => 'MOVE',
+		], $this->requestId, $this->config, null);
+		$file = new File($view, $view->getFileInfo('assembled.txt'), null, $request);
+
+		$source = AssemblyStream::wrap([
+			$this->buildChunk('00001', '12345', 5),
+			$this->buildChunk('00002', 'abcde', 5),
+		]);
+
+		// beforeMethod locks
+		$view->lockFile('assembled.txt', ILockingProvider::LOCK_SHARED);
+		$etag = $file->put($source);
+		// afterMethod unlocks
+		$view->unlockFile('assembled.txt', ILockingProvider::LOCK_SHARED);
+
+		$this->assertEquals('12345abcde', $view->file_get_contents('assembled.txt'));
+		$this->assertEquals(10, $view->getFileInfo('assembled.txt')->getSize());
+		$this->assertEquals('"' . $view->getFileInfo('assembled.txt')->getEtag() . '"', $etag);
+	}
+
+	/**
+	 * Hash of the bytes the innermost storage holds, below any encryption
+	 */
+	private function getStoredHash(View $view, string $path): string {
+		[$storage, $internalPath] = $view->resolvePath($path);
+		while ($storage instanceof \OC\Files\Storage\Wrapper\Wrapper) {
+			$storage = $storage->getWrapperStorage();
+		}
+		return hash('sha256', $storage->file_get_contents($internalPath));
+	}
+
+	public static function misSizedChunkProvider(): array {
+		return [
+			'oversized chunk' => ['1234567890'],
+			'short chunk' => ['123'],
 		];
 	}
 

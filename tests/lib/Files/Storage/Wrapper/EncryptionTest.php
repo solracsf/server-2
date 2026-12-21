@@ -1482,8 +1482,10 @@ class EncryptionTest extends Storage {
 		/** @var Encryption&MockObject $storage */
 		$storage = $this->getMockBuilder(Encryption::class)
 			->disableOriginalConstructor()
-			->onlyMethods(['fopen'])
+			->onlyMethods(['fopen', 'shouldEncrypt'])
 			->getMock();
+		$storage->method('shouldEncrypt')
+			->willReturn(true);
 		$storage->expects($this->once())
 			->method('fopen')
 			->willReturn($target);
