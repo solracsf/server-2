@@ -1620,7 +1620,6 @@ class FileTest extends TestCase {
 	public static function fallbackStorageProvider(): array {
 		return [
 			'encrypted target' => [Encryption::class, 'plain', null, false],
-			'existing target stream without native handle' => [null, 'userspace', null, true],
 			'target that cannot be opened' => [null, 'fail', null, false],
 			'existing target that cannot be opened' => [null, 'fail', null, true],
 			'encrypted chunks' => [null, 'plain', Encryption::class, false],
@@ -1746,7 +1745,7 @@ class FileTest extends TestCase {
 
 	public function testPutAssemblyOverwriteUsesNativeStreams(): void {
 		$view = $this->mountAssemblyStorages(new Temporary([]));
-		// overwriting an existing file on local storage writes it in place, without a part file
+		// the overwrite is assembled in a part file that then replaces the target
 		$chunks = $this->getChunks();
 		$expected = $this->getExpectedAssembly($chunks);
 		// longer than the new content, so a missing truncation leaves a tail
@@ -1758,22 +1757,17 @@ class FileTest extends TestCase {
 		$this->assertSame($expected, $view->file_get_contents('target/file.txt'));
 	}
 
-	public function testPutAssemblyOverwriteWithQuotaFallsBackToAssemblyStream(): void {
-		// the quota stream wrapper of the target is not a plain file stream
-		$quota = new class(['storage' => new Temporary([]), 'quota' => 1_000_000, 'root' => 'file.txt']) extends Quota {
-			protected function shouldApplyQuota(string $path): bool {
-				return true;
-			}
-		};
-		$view = $this->mountAssemblyStorages($quota);
+	public function testPutAssemblyInPlaceTargetUsesAssemblyStream(): void {
+		// without create permission an existing target is written in place, which only the assembly stream does
+		$storage = new Temporary([]);
+		$storage->file_put_contents('file.txt', 'original');
+		$view = $this->mountAssemblyStorages(new PermissionsMask(['storage' => $storage, 'mask' => Constants::PERMISSION_ALL & ~Constants::PERMISSION_CREATE]));
 		$chunks = $this->getChunks();
-		$expected = $this->getExpectedAssembly($chunks);
-		$view->file_put_contents('target/file.txt', str_repeat('x', strlen($expected) * 2));
 		$nodes = $this->createChunkNodes($view, $chunks, $this->atLeastOnce());
 
 		$this->putAssembly($view, $nodes);
 
-		$this->assertSame($expected, $view->file_get_contents('target/file.txt'));
+		$this->assertSame($this->getExpectedAssembly($chunks), $storage->file_get_contents('file.txt'));
 	}
 
 	public static function quotaRefusalProvider(): array {

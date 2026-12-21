@@ -249,7 +249,8 @@ class File extends Node implements IFile {
 				}
 			}
 
-			$nativeCount = is_resource($data) ? $this->writeAssemblyNatively($data, $partStorage, $internalPartPath) : null;
+			// only a part file is written natively: a target written in place keeps the assembly stream
+			$nativeCount = $needsPartFile && is_resource($data) ? $this->writeAssemblyNatively($data, $partStorage, $internalPartPath) : null;
 			if ($nativeCount !== null) {
 				$count = $nativeCount;
 				$result = true;
@@ -453,7 +454,7 @@ class File extends Node implements IFile {
 	}
 
 	/**
-	 * Copy the chunks of an assembly stream into the target file through plain file streams,
+	 * Copy the chunks of an assembly stream into the part file through plain file streams,
 	 * which lets PHP use the kernel copy (copy_file_range) instead of a userspace stream.
 	 *
 	 * @param resource $data
@@ -473,20 +474,6 @@ class File extends Node implements IFile {
 				return null;
 			}
 			$chunks[] = $node;
-		}
-
-		// probe an existing target without truncating it, so the fallback still finds it untouched.
-		// A missing target is not probed: once created, a create-only share refuses to reopen it.
-		if ($partStorage->file_exists($internalPartPath)) {
-			$probe = $partStorage->fopen($internalPartPath, 'c');
-			if ($probe === false) {
-				return null;
-			}
-			$isPlainFile = stream_get_meta_data($probe)['wrapper_type'] === 'plainfile';
-			fclose($probe);
-			if (!$isPlainFile) {
-				return null;
-			}
 		}
 
 		$target = $partStorage->fopen($internalPartPath, 'w');
