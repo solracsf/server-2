@@ -310,7 +310,10 @@ class AssemblyStream implements \Icewind\Streams\File {
 	 */
 	public static function getNodes($stream): ?array {
 		$wrapper = stream_get_meta_data($stream)['wrapper_data'] ?? null;
-		return $wrapper instanceof self ? array_map(null, $wrapper->nodes, $wrapper->nodeSizes) : null;
+		if (!$wrapper instanceof self) {
+			return null;
+		}
+		return array_map(fn (IFile $node, int $size): array => [$node, $size], $wrapper->nodes, $wrapper->nodeSizes);
 	}
 
 	/**

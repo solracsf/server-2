@@ -468,10 +468,12 @@ class File extends Node implements IFile {
 		if ($nodes === null || !$this->hasPlainFiles($partStorage)) {
 			return null;
 		}
-		foreach ($nodes as [$node]) {
+		$chunks = [];
+		foreach ($nodes as [$node, $size]) {
 			if (!$node instanceof self || !$this->hasPlainFiles($node->getFileInfo()->getStorage())) {
 				return null;
 			}
+			$chunks[] = [$node, $size];
 		}
 
 		// a quota does not limit a part file opened with fopen(), so a storage without free space
@@ -487,12 +489,12 @@ class File extends Node implements IFile {
 
 		$count = 0;
 		try {
-			foreach ($nodes as [$chunk, $size]) {
+			foreach ($chunks as [$chunk, $size]) {
 				if (!$this->copyChunk($chunk, $size, $target)) {
 					// PHP only falls back to a userspace copy for some kernel errors, so a failed
 					// native copy is retried through the assembly stream, which rewrites the target
 					// and rejects a chunk that does not hold its size
-					Server::get(LoggerInterface::class)->warning('Native chunk copy failed, assembling through the assembly stream instead: ' . (error_get_last()['message'] ?? 'unknown error'), ['app' => 'webdav']);
+					Server::get(LoggerInterface::class)->warning('Native chunk copy failed or did not match the chunk size, assembling through the assembly stream instead', ['app' => 'webdav']);
 					return null;
 				}
 				$count += $size;
