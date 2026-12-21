@@ -476,8 +476,7 @@ class File extends Node implements IFile {
 
 		// a quota does not limit a part file opened with fopen(), so a storage without free space
 		// is left to writeStream(), which refuses the write
-		$free = $partStorage->free_space($internalPartPath);
-		if ($free === false || $free === 0 || $free === 0.0) {
+		if (!$partStorage->free_space($internalPartPath)) {
 			return null;
 		}
 
