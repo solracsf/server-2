@@ -468,12 +468,10 @@ class File extends Node implements IFile {
 		if ($nodes === null || !$this->hasPlainFiles($partStorage)) {
 			return null;
 		}
-		$chunks = [];
-		foreach ($nodes as $node) {
+		foreach ($nodes as [$node]) {
 			if (!$node instanceof self || !$this->hasPlainFiles($node->getFileInfo()->getStorage())) {
 				return null;
 			}
-			$chunks[] = $node;
 		}
 
 		$target = $partStorage->fopen($internalPartPath, 'w');
@@ -483,15 +481,15 @@ class File extends Node implements IFile {
 
 		$count = 0;
 		try {
-			foreach ($chunks as $chunk) {
-				$copied = $this->copyChunk($chunk, $target);
-				if ($copied === null) {
+			foreach ($nodes as [$chunk, $size]) {
+				if (!$this->copyChunk($chunk, $size, $target)) {
 					// PHP only falls back to a userspace copy for some kernel errors, so a failed
 					// native copy is retried through the assembly stream, which rewrites the target
+					// and rejects a chunk that does not hold its size
 					Server::get(LoggerInterface::class)->warning('Native chunk copy failed, assembling through the assembly stream instead: ' . (error_get_last()['message'] ?? 'unknown error'), ['app' => 'webdav']);
 					return null;
 				}
-				$count += $copied;
+				$count += $size;
 			}
 		} finally {
 			fclose($target);
@@ -505,13 +503,14 @@ class File extends Node implements IFile {
 	}
 
 	/**
+	 * @param int $size the size of the chunk when the assembly started
 	 * @param resource $target
-	 * @return int|null the number of bytes copied, or null if the copy failed or the chunk is shorter than its size
+	 * @return bool whether exactly $size bytes were copied and the chunk holds no more
 	 * @throws Exception
 	 * @throws NotFound
 	 * @throws ServiceUnavailable
 	 */
-	private function copyChunk(File $chunk, $target): ?int {
+	private function copyChunk(File $chunk, int $size, $target): bool {
 		if (!$chunk->getFileInfo()->isReadable()) {
 			throw new NotFound();
 		}
@@ -522,15 +521,13 @@ class File extends Node implements IFile {
 				throw new ServiceUnavailable($this->l10n->t('Could not open file: %1$s (%2$d), file doesn\'t seem to exist', [$chunk->getPath(), $chunk->getId()]));
 			}
 			try {
-				$copied = stream_copy_to_stream($source, $target);
+				return stream_copy_to_stream($source, $target, $size) === $size && fread($source, 1) === '';
 			} finally {
 				fclose($source);
 			}
 		} finally {
 			$chunk->releaseLock(ILockingProvider::LOCK_SHARED);
 		}
-
-		return $copied === false || $copied < $chunk->getSize() ? null : $copied;
 	}
 
 	private function getPartFileBasePath($path) {
