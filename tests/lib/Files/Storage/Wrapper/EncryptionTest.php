@@ -1509,4 +1509,48 @@ class EncryptionTest extends Storage {
 		$this->assertFalse(is_resource($failing), 'source stream was closed');
 		$this->assertFalse(is_resource($target), 'target stream was closed');
 	}
+
+	/**
+	 * Only a write that has to produce an encrypted file goes through fopen():
+	 * a plaintext write keeps the wrapped storage's own writeStream().
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider(methodName: 'writeStreamTargetProvider')]
+	public function testWriteStreamUsesWrappedStorageForPlaintext(bool $shouldEncrypt, array|false $cacheEntry, bool $passThrough): void {
+		$source = fopen('php://temp', 'r+');
+		fwrite($source, 'some data');
+		rewind($source);
+
+		$wrapped = $this->createMock(Temporary::class);
+		$wrapped->method('instanceOfStorage')->willReturn(true);
+		$wrapped->expects($passThrough ? $this->once() : $this->never())
+			->method('writeStream')
+			->with('foo.txt', $source, 9)
+			->willReturn(9);
+
+		$cache = $this->createMock(ICache::class);
+		$cache->method('get')->willReturn($cacheEntry === false ? false : new CacheEntry($cacheEntry));
+
+		/** @var Encryption&MockObject $storage */
+		$storage = $this->getMockBuilder(Encryption::class)
+			->disableOriginalConstructor()
+			->onlyMethods(['fopen', 'shouldEncrypt', 'getCache', 'getWrapperStorage'])
+			->getMock();
+		$storage->method('shouldEncrypt')->willReturn($shouldEncrypt);
+		$storage->method('getCache')->willReturn($cache);
+		$storage->method('getWrapperStorage')->willReturn($wrapped);
+		$storage->expects($passThrough ? $this->never() : $this->once())
+			->method('fopen')
+			->willReturn(fopen('php://temp', 'w+'));
+
+		$this->assertEquals(9, $storage->writeStream('foo.txt', $source, 9));
+	}
+
+	public static function writeStreamTargetProvider(): array {
+		return [
+			'new plaintext file' => [false, false, true],
+			'plaintext file' => [false, ['encrypted' => false], true],
+			'encrypted file on a mount that no longer encrypts' => [false, ['encrypted' => true], false],
+			'file on an encrypting mount' => [true, ['encrypted' => false], false],
+		];
+	}
 }
